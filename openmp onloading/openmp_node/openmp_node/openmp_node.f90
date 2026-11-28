@@ -1,18 +1,27 @@
 program openmp_node
 
-    use omp_lib       
+    use omp_lib
+    use iso_fortran_env, only: int64
     implicit none
 
     ! =========================================================================
-    ! PARÂMETROS E CONSTANTES
+    ! PARÂMETROS E CONSTANTES (ESCALÁVEL CPU: 1x, 2x, 4x, 8x)
     ! =========================================================================
     integer, parameter :: dp = kind(1.0d0)
-    integer, parameter :: ndivx = 500
-    integer, parameter :: ndivy = 500
+    integer, parameter :: ndivx_base = 500
+    integer, parameter :: ndivy_base = 500
     integer, parameter :: nbnd = 3
-    integer, parameter :: totnode = ndivx * (ndivy + 2 * nbnd)
     integer, parameter :: nt = 1250
     integer, parameter :: maxfam = 100
+    real(dp), parameter :: length_base = 0.05_dp
+    real(dp), parameter :: width_base  = 0.05_dp
+    real(dp), parameter :: dx_base     = length_base / real(ndivx_base, dp)
+    real(dp), parameter :: default_scale_factor = 1.0_dp
+
+    integer  :: ndivx, ndivy, totnode
+    real(dp) :: scale_factor, linear_scale
+    character(len=32) :: arg_scale
+    integer  :: ios_scale
 
     ! =========================================================================
     ! DECLARAÇÕES DE VARIÁVEIS
@@ -27,19 +36,16 @@ program openmp_node
     integer  :: nnum, cnode, i, j, tt, totint, totbottom, tottop
     integer  :: kount, total_family_size
 
-    ! Arrays 
-    integer  :: numfam(totnode)
-    integer  :: pointfam(totnode)
-    real(dp) :: dmg(totnode)
+    ! Arrays dinâmicos alocados em tempo de execução para suportar escalonamento
+    integer, allocatable  :: numfam(:), pointfam(:)
+    real(dp), allocatable :: dmg(:)
+    integer, allocatable  :: nodefam(:)
+    integer, allocatable  :: prefix_offsets(:)
 
-    ! Arrays dinâmicos alocados em tempo de execução para evitar estouro de memória
-    integer, allocatable :: nodefam(:)
-    integer, allocatable :: prefix_offsets(:)
-
-    ! Matrizes padrão
-    real(dp) :: coord(totnode,2), pforce(totnode,2), bforce(totnode,2), stendens(totnode,2)
-    real(dp) :: fncst(totnode,2), disp(totnode,2), vel(totnode,2), acc(totnode,2)
-    integer  :: fail(totnode, maxfam)
+    ! Matrizes dinâmicas
+    real(dp), allocatable :: coord(:,:), pforce(:,:), bforce(:,:), stendens(:,:)
+    real(dp), allocatable :: fncst(:,:), disp(:,:), vel(:,:), acc(:,:)
+    integer, allocatable  :: fail(:,:)
 
     ! Variáveis de tempo
     real(dp) :: start_time, end_time
@@ -54,9 +60,29 @@ program openmp_node
 
     ! ======================== INÍCIO DO CÓDIGO EXECUTÁVEL ========================
 
+    ! Leitura opcional do fator de escala via linha de comando (ex.: 1, 2, 4, 8)
+    scale_factor = default_scale_factor
+    if (command_argument_count() >= 1) then
+        call get_command_argument(1, arg_scale)
+        read(arg_scale, *, iostat=ios_scale) scale_factor
+        if (ios_scale /= 0 .or. scale_factor <= 0.0_dp) then
+            print *, 'Fator de escala invalido. Usando padrao = 1.0 (ex.: 1, 2, 4, 8).'
+            scale_factor = default_scale_factor
+        endif
+    endif
+
+    linear_scale = sqrt(scale_factor)
+    ndivx   = nint(real(ndivx_base, dp) * linear_scale)
+    ndivy   = nint(real(ndivy_base, dp) * linear_scale)
+    totnode = ndivx * (ndivy + 2 * nbnd)
+
     t_inicio_total = omp_get_wtime()
-    
-    
+
+    allocate(numfam(totnode), pointfam(totnode), dmg(totnode))
+    allocate(coord(totnode,2), pforce(totnode,2), bforce(totnode,2), stendens(totnode,2))
+    allocate(fncst(totnode,2), disp(totnode,2), vel(totnode,2), acc(totnode,2))
+    allocate(fail(totnode, maxfam))
+
     pi = acos(-1.0_dp)
 
     ! Inicialização das variaveis
@@ -73,10 +99,10 @@ program openmp_node
     dmg      = 0.0_dp
     fail     = 1 
 
-    ! Propriedades Físicas e da Malha
-    length   = 0.05_dp
-    width    = 0.05_dp
-    dx       = length / ndivx
+    ! Propriedades Físicas e da Malha (dx e dt mantidos constantes ao escalar a placa)
+    length   = real(ndivx, dp) * dx_base
+    width    = real(ndivy, dp) * dx_base
+    dx       = length / real(ndivx, dp)
     delta    = 3.015_dp * dx
     thick    = dx
     dens     = 8000.0_dp
@@ -90,7 +116,7 @@ program openmp_node
     totime   = nt * dt
     ctime    = 0.0_dp
     radij    = dx / 2.0_dp
-    crlength = 0.01_dp
+    crlength = 0.2_dp * length
     scr0     = 0.04472_dp
     nnum     = 0
 
@@ -156,8 +182,8 @@ program openmp_node
     tid = omp_get_thread_num() 
     nthreads = omp_get_num_threads()
     
-    i_start = (totnode * tid) / nthreads + 1
-    i_end   = (totnode * (tid + 1)) / nthreads
+    i_start = int((int(totnode, int64) * int(tid, int64)) / int(nthreads, int64)) + 1
+    i_end   = int((int(totnode, int64) * int(tid + 1, int64)) / int(nthreads, int64))
     
     my_sum = 0
     do i = i_start, i_end
@@ -472,6 +498,8 @@ program openmp_node
     ! Relatório impresso direto no arquivo txt (Sem prints no terminal)
     write(26, *) ""
     write(26, *) "===== RESUMO DE PERFORMANCE (OPENMP CPU) ====="
+    write(26, '(A, F8.2, A, I6, A, I6, A, I10)') "Escala: ", scale_factor, "x | Malha: ", ndivx, " x ", ndivy, " | Totnode: ", totnode
+    write(26, '(A, F10.5, A, F10.5, A, E12.5, A)') "Placa (m): ", length, " x ", width, " | dx = ", dx, " m"
     write(26, '(A, F12.6, A)') "Tempo Total da Topologia (Fase 1+2+3): ", tempo_total_sim_s1, " s"
     write(26, '(A, F12.6, A)') "  -> Parte 1 (Contagem):                 ", t_parte1, " s"
     write(26, '(A, F12.6, A)') "  -> Parte 2 (Scan/Prefix Sum):          ", t_parte2, " s"
@@ -483,5 +511,8 @@ program openmp_node
     write(26, *) "=============================================="
 
     close(26)
+
+    deallocate(numfam, pointfam, dmg, nodefam, prefix_offsets)
+    deallocate(coord, pforce, bforce, stendens, fncst, disp, vel, acc, fail)
 
 end program openmp_node

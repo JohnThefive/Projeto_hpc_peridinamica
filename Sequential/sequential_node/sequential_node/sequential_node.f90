@@ -1,24 +1,34 @@
 program main
   use omp_lib
+  use iso_fortran_env, only: int64
   implicit none
 
-    integer ndivx, ndivy, totnode, nt, maxfam, nnum, cnode, i, j, tt, nbnd, totint, totbottom, tottop
-    parameter(ndivx = 500)
-    parameter(ndivy = 500)
-    parameter(nbnd = 3)
-    parameter (totnode = ndivx*(ndivy + 2 * nbnd)) 
-    parameter(nt = 1250)
-    parameter(maxfam = 100)
+    integer, parameter :: ndivx_base = 500
+    integer, parameter :: ndivy_base = 500
+    integer, parameter :: nbnd = 3
+    integer, parameter :: nt = 1250
+    integer, parameter :: maxfam = 100
+    real*8, parameter :: length_base = 0.05d0
+    real*8, parameter :: width_base  = 0.05d0
+    real*8, parameter :: dx_base     = length_base / dble(ndivx_base)
+    real*8, parameter :: default_scale_factor = 1.0d0
 
-    real*8 length, width, dx, delta, thick, dens, emod, pratio, area, vol, bc  
-    real*8 sedload1, sedload2, dt, totime, ctime, idist, fac, radij, nlength, dforce1, dforce2 
-    real*8 crlength, scr0, pi, tmpdx, tmpvol, tmpcx, tmpcy, tmpux, tmpuy, dmgpar1, dmgpar2, theta 
+    integer ndivx, ndivy, totnode, nnum, cnode, i, j, tt, totint, totbottom, tottop
+    integer(int64) :: max_nodefam
+    real*8 :: scale_factor, linear_scale
+    character(len=32) :: arg_scale
+    integer :: ios_scale
+
+    real*8 length, width, dx, delta, thick, dens, emod, pratio, area, vol, bc
+    real*8 sedload1, sedload2, dt, totime, ctime, idist, fac, radij, nlength, dforce1, dforce2
+    real*8 crlength, scr0, pi, tmpdx, tmpvol, tmpcx, tmpcy, tmpux, tmpuy, dmgpar1, dmgpar2, theta
     real*8 scx, scy, scr
 
-    real*8 coord(totnode,2), pforce(totnode,2), pforceold(totnode,2), bforce(totnode,2), stendens(totnode,2)
-    real*8 fncst(totnode,2), disp(totnode,2), vel(totnode,2), velhalfold(totnode,2), velhalf(totnode,2)
-    real*8 acc(totnode,2), massvec(totnode,2), enddisp(nt,1), endtime(nt,1), dmg(totnode,1)
-    integer numfam(totnode,1), pointfam(totnode,1), nodefam(10000000,1), fail(totnode,maxfam)
+    real*8, allocatable :: coord(:,:), pforce(:,:), pforceold(:,:), bforce(:,:), stendens(:,:)
+    real*8, allocatable :: fncst(:,:), disp(:,:), vel(:,:), velhalfold(:,:), velhalf(:,:)
+    real*8, allocatable :: acc(:,:), massvec(:,:), dmg(:,:)
+    real*8 :: enddisp(nt,1), endtime(nt,1)
+    integer, allocatable :: numfam(:,:), pointfam(:,:), nodefam(:,:), fail(:,:)
     
     ! --- VARIÁVEIS PARA TIMER (OpenMP wtime) ---
     real*8 :: t_inicio_sim, t_final_sim, tempo_total_sim_s ! tempo das distancias das familias de contagem (numfam, nodefam e pointfam) 
@@ -29,8 +39,30 @@ program main
     
     ! ----------------------------
     
+    ! Leitura opcional do fator de escala via linha de comando (ex.: 1, 2, 4, 8)
+    scale_factor = default_scale_factor
+    if (command_argument_count() >= 1) then
+        call get_command_argument(1, arg_scale)
+        read(arg_scale, *, iostat=ios_scale) scale_factor
+        if (ios_scale /= 0 .or. scale_factor <= 0.0d0) then
+            print *, 'Fator de escala invalido. Usando padrao = 1.0 (ex.: 1, 2, 4, 8).'
+            scale_factor = default_scale_factor
+        endif
+    endif
+
+    linear_scale = dsqrt(scale_factor)
+    ndivx   = nint(dble(ndivx_base) * linear_scale)
+    ndivy   = nint(dble(ndivy_base) * linear_scale)
+    totnode = ndivx * (ndivy + 2 * nbnd)
+    max_nodefam = int(totnode, int64) * int(maxfam, int64)
+
     ! Inicia o cronômetro absoluto do programa
     t_inicio_total = omp_get_wtime()
+
+    allocate(coord(totnode,2), pforce(totnode,2), pforceold(totnode,2), bforce(totnode,2), stendens(totnode,2))
+    allocate(fncst(totnode,2), disp(totnode,2), vel(totnode,2), velhalfold(totnode,2), velhalf(totnode,2))
+    allocate(acc(totnode,2), massvec(totnode,2), dmg(totnode,1))
+    allocate(numfam(totnode,1), pointfam(totnode,1), nodefam(max_nodefam,1), fail(totnode,maxfam))
 
     pi = dacos(-1.0d0)
 
@@ -67,13 +99,11 @@ program main
         dmg(i,1) = 0.0d0
     enddo
 
-    do i = 1, 10000000
-        nodefam(i,1) = 0
-    enddo
+    nodefam = 0
 
-    length = 0.05d0
-    width = 0.05d0
-    dx = length / ndivx
+    length = dble(ndivx) * dx_base
+    width = dble(ndivy) * dx_base
+    dx = length / dble(ndivx)
     delta = 3.015 * dx
     thick = dx
     dens = 8000.0d0
@@ -101,7 +131,7 @@ program main
     nlength  = 0.0d0
     dforce1 = 0.0d0
     dforce2 = 0.0d0
-    crlength = 0.01d0
+    crlength = 0.2d0 * length
     scr0 = 0.04472d0
 
     do i = 1,totnode
@@ -444,6 +474,8 @@ enddo
     !  Escrevemos o bloco de performance direto no final do arquivo
     write(26, *) ""
     write(26, *) "===== RESUMO DE PERFORMANCE (SEQUENCIAL) ====="
+    write(26, '(A, F8.2, A, I6, A, I6, A, I10)') "Escala: ", scale_factor, "x | Malha: ", ndivx, " x ", ndivy, " | Totnode: ", totnode
+    write(26, '(A, F10.5, A, F10.5, A, E12.5, A)') "Placa (m): ", length, " x ", width, " | dx = ", dx, " m"
     write(26, '(A, F12.6, A)') "Tempo de Pre-processamento: ", tempo_total_sim_s, " s"
     write(26, '(A, F12.6, A)') "Tempo das Condicoes (BC)  : ", tempo_total_bc_s, " s"
     write(26, '(A, F12.6, A)') "Tempo de Forcas/Dano      : ", tempo_total_forca_s, " s"
@@ -451,10 +483,15 @@ enddo
     write(26, '(A, F12.6, A)') "Tempo Total do Programa   : ", tempo_wall_clock, " s"
     write(26, *) "=============================================="
 
-    !Fechamos o arquivo 
+    !Fechamos o arquivo
     close(26)
 
-    print *, "O relatorio de performance foi salvo no final de 'familia_resultados.txt'."
+    deallocate(coord, pforce, pforceold, bforce, stendens)
+    deallocate(fncst, disp, vel, velhalfold, velhalf)
+    deallocate(acc, massvec, dmg)
+    deallocate(numfam, pointfam, nodefam, fail)
+
+    print *, "O relatorio de performance foi salvo no final de 'familia_resultados.txt'." 
 
 111 format(e12.5,3x,e12.5,3x,e12.5,3x,e12.5,3x,e12.5)
 
