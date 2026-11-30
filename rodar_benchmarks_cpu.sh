@@ -234,6 +234,14 @@ rodar_config() {
         fi
 
         tail -n "${tail_n}" "${WORK_DIR}/${arq_saida}" > "${ckpt}"
+
+        # Guarda 1 copia dos snapshots (750, 1000, 1250) por escala para download posterior
+        local snap_dir="${OUT_DIR}/snapshots_${escala}x"
+        if [ ! -f "${snap_dir}/coord_disp_pd_1250_pwc_v20.txt" ]; then
+            mkdir -p "${snap_dir}"
+            cp -f "${WORK_DIR}"/coord_disp_pd_*.txt "${snap_dir}/" 2>/dev/null || true
+        fi
+
         rm -f "${WORK_DIR}/${arq_saida}" "${WORK_DIR}"/coord_disp_pd_*.txt
 
         local wc_line
