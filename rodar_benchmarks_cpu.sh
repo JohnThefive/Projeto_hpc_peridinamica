@@ -4,17 +4,20 @@ export LC_ALL=C
 
 # =============================================================================
 # Script automatizado de benchmarks CPU (Sequencial + OpenMP)
-# Escalas padrao: 2x, 4x, 8x | 6 rodadas por configuracao (descarta a 1a)
+# Escalas padrao: 2x e 4x | 6 rodadas por configuracao (descarta a 1a)
+# Ordem: Sequencial (2x, 4x) -> OpenMP 2t, 4t, 8t, 16t, 32t (2x, 4x cada)
 #
-# Uso padrao (no labsin23, recomendado dentro de tmux ou nohup):
+# Execucao dos arquivos temporarios (snapshots 750/1000/1250 e familia) ocorre
+# no SSD local (/tmp por padrao, configuravel via WORK_DIR) e e apagada ao fim
+# de cada rodada e ao encerrar o script.
+#
+# Uso padrao (no labsin23):
 #   chmod +x rodar_benchmarks_cpu.sh
-#   ./rodar_benchmarks_cpu.sh
+#   nohup ./rodar_benchmarks_cpu.sh > progresso.log 2>&1 &
 #
 # Exemplos de personalizacao opcional via variaveis de ambiente:
-#   ESCALAS="2 4" ./rodar_benchmarks_cpu.sh
-#   THREADS_LIST="2 4 8 16" ./rodar_benchmarks_cpu.sh
-#   RUN_SERIAL=0 ESCALAS="8" ./rodar_benchmarks_cpu.sh
-#   FC=gfortran ./rodar_benchmarks_cpu.sh
+#   WORK_DIR="/caminho/do/ssd/work" ./rodar_benchmarks_cpu.sh
+#   ESCALAS="2 4" THREADS_LIST="2 4 8 16 32" ./rodar_benchmarks_cpu.sh
 # =============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,14 +25,20 @@ SEQ_SRC="${SCRIPT_DIR}/Sequential/sequential_node/sequential_node/sequential_nod
 OMP_SRC="${SCRIPT_DIR}/openmp onloading/openmp_node/openmp_node/openmp_node.f90"
 
 BUILD_DIR="${SCRIPT_DIR}/build_cpu"
-WORK_DIR="${BUILD_DIR}/work"
+WORK_DIR="${WORK_DIR:-/tmp/peridinamica_work_${USER:-user}}"
 OUT_DIR="${SCRIPT_DIR}/resultados_escala_cpu"
 
-ESCALAS="${ESCALAS:-2 4 8}"
+ESCALAS="${ESCALAS:-2 4}"
 N_RODADAS="${N_RODADAS:-6}"
 RUN_SERIAL="${RUN_SERIAL:-1}"
 
 mkdir -p "${BUILD_DIR}" "${WORK_DIR}" "${OUT_DIR}"
+
+# Garante limpeza dos arquivos temporarios pesados no SSD mesmo se o script for cancelado
+cleanup_work() {
+    rm -rf "${WORK_DIR}"
+}
+trap cleanup_work EXIT INT TERM
 
 # Tenta carregar Intel oneAPI caso exista no servidor e ifx ainda nao esteja no PATH
 if ! command -v ifx >/dev/null 2>&1 && [ -f /opt/intel/oneapi/setvars.sh ]; then
@@ -97,7 +106,12 @@ fi
     echo "Escalas    : ${ESCALAS}"
     echo "Threads OMP: ${THREADS_LIST}"
     echo "Rodadas    : ${N_RODADAS} (rodada 1 = warm-up descartada)"
+    echo "Work (SSD) : ${WORK_DIR}"
     echo "===================================================="
+    if command -v df >/dev/null 2>&1; then
+        df -h "${WORK_DIR}" | tail -n 2 || true
+        echo ""
+    fi
     if command -v lscpu >/dev/null 2>&1; then
         lscpu | grep -E "Model name|Architecture|CPU\(s\)|Thread|Core|Socket|MHz|cache" || true
     fi
@@ -289,18 +303,21 @@ gerar_resumo_final() {
     } > "${resumo}"
 }
 
-# Execucao principal: ordena das escalas menores para as maiores
-# (e dentro de cada escala, OpenMP com mais threads primeiro para ter resultados rapidos)
-for esc in ${ESCALAS}; do
-    for th in ${THREADS_LIST}; do
+# Execucao principal na ordem solicitada:
+# 1o: Sem paralelizacao (Sequencial) -> 2x e 4x
+# 2o ao 6o: OpenMP (2, 4, 8, 16, 32 threads) -> 2x e 4x em cada nivel
+if [ "${RUN_SERIAL}" -eq 1 ]; then
+    for esc in ${ESCALAS}; do
+        rodar_config "seq" "${esc}" 1
+        gerar_resumo_final
+    done
+fi
+
+for th in ${THREADS_LIST}; do
+    for esc in ${ESCALAS}; do
         rodar_config "omp" "${esc}" "${th}"
         gerar_resumo_final
     done
-
-    if [ "${RUN_SERIAL}" -eq 1 ]; then
-        rodar_config "seq" "${esc}" 1
-        gerar_resumo_final
-    fi
 done
 
 echo ""
