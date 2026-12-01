@@ -31,6 +31,7 @@ OUT_DIR="${SCRIPT_DIR}/resultados_escala_cpu"
 ESCALAS="${ESCALAS:-2 4}"
 N_RODADAS="${N_RODADAS:-6}"
 RUN_SERIAL="${RUN_SERIAL:-1}"
+SKIP_BUILD="${SKIP_BUILD:-0}"
 
 mkdir -p "${BUILD_DIR}" "${WORK_DIR}" "${OUT_DIR}"
 
@@ -124,20 +125,25 @@ fi
 cat "${OUT_DIR}/hardware_info.txt"
 
 # Compilacao
-echo ""
-echo "[BUILD] Compilando versao OpenMP CPU..."
-"${COMPILER}" ${FFLAGS} "${OMP_SRC}" -o "${BUILD_DIR}/omp_node"
+if [ "${SKIP_BUILD}" -eq 1 ] && [ -x "${BUILD_DIR}/omp_node" ] && [ -x "${BUILD_DIR}/seq_node" ]; then
+    echo ""
+    echo "[BUILD] SKIP_BUILD=1: reutilizando binarios existentes em ${BUILD_DIR}/"
+else
+    echo ""
+    echo "[BUILD] Compilando versao OpenMP CPU..."
+    "${COMPILER}" ${FFLAGS} "${OMP_SRC}" -o "${BUILD_DIR}/omp_node"
 
-echo "[BUILD] Compilando versao Sequencial..."
-# Em gfortran, comenta linhas iniciadas com '#' em copia temporaria sem alterar o arquivo original
-SEQ_COMPILE_SRC="${SEQ_SRC}"
-if [ "${COMPILER}" = "gfortran" ]; then
-    SEQ_COMPILE_SRC="${BUILD_DIR}/sequential_node_gfortran.f90"
-    sed 's/^[[:space:]]*#/!/' "${SEQ_SRC}" > "${SEQ_COMPILE_SRC}"
+    echo "[BUILD] Compilando versao Sequencial..."
+    # Em gfortran, comenta linhas iniciadas com '#' em copia temporaria sem alterar o arquivo original
+    SEQ_COMPILE_SRC="${SEQ_SRC}"
+    if [ "${COMPILER}" = "gfortran" ]; then
+        SEQ_COMPILE_SRC="${BUILD_DIR}/sequential_node_gfortran.f90"
+        sed 's/^[[:space:]]*#/!/' "${SEQ_SRC}" > "${SEQ_COMPILE_SRC}"
+    fi
+    "${COMPILER}" ${FFLAGS} "${SEQ_COMPILE_SRC}" -o "${BUILD_DIR}/seq_node"
+
+    echo "[BUILD] Binarios prontos em ${BUILD_DIR}/"
 fi
-"${COMPILER}" ${FFLAGS} "${SEQ_COMPILE_SRC}" -o "${BUILD_DIR}/seq_node"
-
-echo "[BUILD] Binarios prontos em ${BUILD_DIR}/"
 
 # Ajustes recomendados de OpenMP para reduzir variacao entre rodadas
 export OMP_PROC_BIND=close
@@ -214,6 +220,7 @@ rodar_config() {
     echo "[$(date '+%H:%M:%S')] Iniciando configuracao: ${tag} (${N_RODADAS} rodadas)"
     echo "--------------------------------------------------------------------"
 
+    local r
     for r in $(seq 1 "${N_RODADAS}"); do
         local ckpt="${pasta}/rodada_${r}.txt"
         if [ -s "${ckpt}" ]; then
@@ -259,6 +266,7 @@ rodar_config() {
 
 gerar_resumo_final() {
     local resumo="${OUT_DIR}/resumo_final_cpu.txt"
+    local esc th
     {
         cat "${OUT_DIR}/hardware_info.txt"
         echo ""
